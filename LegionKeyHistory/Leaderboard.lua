@@ -188,6 +188,24 @@ function H:LeaderboardPlayer(row)
  for spec,score,rank,packed in specs:gmatch('#([^=#]+)=([%d.]+):(%d+):([^#]*)') do
   p.specs[spec]={score=tonumber(score),rank=tonumber(rank),best=packed=='*' and p.best or decodeBest(packed,data.dungeons or {})}
  end
+ -- Best Fortified and best Tyrannical key per dungeon (scoreWeeks files, "#!" part; see pack_weeks
+ -- in update_leaderboard.py): the shown best key's week type, then the other week type's best key
+ -- as score,seconds,stamp (its level is in weekBest). The score adds half of each.
+ if data.scoreWeeks then
+  p.weekRuns={}
+  local slot=0
+  for field in ((specs:match('#!([^#]*)') or '')..';'):gmatch('([^;]*);') do
+   slot=slot+1
+   local d=data.dungeons and data.dungeons[slot]
+   local mine,score,duration,stamp=field:match('^([ft])([^,]*),?([^,]*),?([^,]*)$')
+   if d and mine and p.best[d.id] then
+    local own,other=mine=='f' and 'fort' or 'tyr',mine=='f' and 'tyr' or 'fort'
+    local runs={[own]=p.best[d.id]};local w=p.weekBest[d.id]
+    if score~='' and w and w[other] then runs[other]={tonumber(score),math.abs(w[other]),tonumber(duration),tonumber(stamp)} end
+    p.weekRuns[d.id]=runs
+   end
+  end
+ end
  if data.statsPacked then p.packedStats=specs:match('#~([^#]*)$') or '' end
  cache[row]=p
  return p
@@ -225,8 +243,13 @@ function H:EffectiveScore(row)
  return p and p.score or LegionKeyHistoryLeaderboard.scores[row]
 end
 -- Total clear time (ms) of a player's best runs: on the same score, the faster player ranks higher.
+-- With week types (scoreWeeks files), the best Fortified and best Tyrannical keys both count.
 local function bestTime(p)
  local total=0
+ if p and p.weekRuns then
+  for _,runs in pairs(p.weekRuns) do for _,run in pairs(runs) do total=total+math.floor((run[3] or 0)*1000+.5) end end
+  return total
+ end
  for _,run in pairs(p and p.best or {}) do total=total+math.floor((run[3] or 0)*1000+.5) end
  return total
 end
@@ -285,29 +308,73 @@ function H:PlayerRank(p)
 end
 -- Characters whose locally recorded runs beat the snapshot, by score key (localScoreCache) and,
 -- for snapshot characters, by leaderboard row (localRows).
+-- Like Tauri Achievements (since its PR #330), a dungeon adds half its best Fortified key and half
+-- its best Tyrannical key, each half rounded half up to a tenth; the better key has the higher
+-- score, then the faster time.
+local function pointTenths(score) return math.ceil(math.floor(score*10+.5)/2) end
+local function betterRun(run,old)
+ return not old or run[1]>old[1] or (run[1]==old[1] and math.floor(run[3]*1000+.5)<math.floor(old[3]*1000+.5))
+end
+H.KeyPoints=function(_,score) return pointTenths(score)/10 end
+-- A key's week type, like the site: its own Fortified (10) or Tyrannical (9) affix, else the week
+-- its dungeon was in when it was played (the file's weekSpans, "since:F,since:T,..."), else Fortified.
+function H:RunWeek(run)
+ for _,id in ipairs(run.affixes or {}) do if id==10 then return 'fort' elseif id==9 then return 'tyr' end end
+ local data=LegionKeyHistoryLeaderboard or {}
+ local slot;for j,m in ipairs(data.historyMaps or {}) do if m.mapID==run.mapID then slot=j;break end end
+ local week,stamp='',run.endedAt or 0
+ for since,w in ((slot and data.weekSpans and data.weekSpans[slot]) or ''):gmatch('(%d+):(%a?)') do
+  if stamp>=tonumber(since) then week=w else break end
+ end
+ return week=='T' and 'tyr' or 'fort'
+end
 function H:LocalScores()
  if not self.localScoreCache then
   self.localScoreCache={}
+  local weekly=LegionKeyHistoryLeaderboard and LegionKeyHistoryLeaderboard.scoreWeeks
   for _,run in ipairs(self.db and self.db.runs or {}) do
    local score=self:RunScore(run)
-   if score then for _,m in ipairs(run.members or {}) do
-    local key=self:ScoreKey(m.name)
-    if key then
-     local p=self.localScoreCache[key] or self:LeaderboardPlayer(self:LeaderboardRow(key));local id=dungeonIDs[run.mapID]
-     if not p or not p.best[id] or score>p.best[id][1] then
-      if not p or not p.localUpdated then
-       local copy={best={},localUpdated=true,partial=not p,name=m.name}
-       if p then for k,v in pairs(p) do if k~='best' then copy[k]=v end end;for k,v in pairs(p.best) do copy.best[k]=v end end
-       copy.localUpdated=true;copy.tooltipRows=nil;p=copy;self.localScoreCache[key]=p
+   if score then
+    local id=dungeonIDs[run.mapID];local entry={score,run.level,run.duration,run.endedAt or 0};local week=weekly and self:RunWeek(run)
+    for _,m in ipairs(run.members or {}) do
+     local key=self:ScoreKey(m.name)
+     if key then
+      local p=self.localScoreCache[key] or self:LeaderboardPlayer(self:LeaderboardRow(key))
+      local improves
+      if weekly then improves=not p or betterRun(entry,p.weekRuns and p.weekRuns[id] and p.weekRuns[id][week])
+      else improves=not p or not p.best[id] or score>p.best[id][1] end
+      if improves then
+       if not p or not p.localUpdated then
+        local copy={partial=not p,name=m.name}
+        if p then for k,v in pairs(p) do copy[k]=v end end
+        copy.best,copy.weekBest,copy.weekRuns={},{},weekly and {} or nil
+        if p then
+         for k,v in pairs(p.best) do copy.best[k]=v end
+         for k,v in pairs(p.weekBest or {}) do copy.weekBest[k]={fort=v.fort,tyr=v.tyr} end
+         if weekly then for k,v in pairs(p.weekRuns or {}) do copy.weekRuns[k]={fort=v.fort,tyr=v.tyr} end end
+        end
+        copy.localUpdated=true;copy.tooltipRows=nil;p=copy;self.localScoreCache[key]=p
+       end
+       if weekly then
+        local runs=p.weekRuns[id] or {};p.weekRuns[id]=runs;runs[week]=entry
+        local f,t=runs.fort,runs.tyr
+        p.best[id]=(f and t and betterRun(t,f) and t) or f or t
+        -- The tooltip's Fortified / Tyrannical key levels (negative when over time).
+        local w=p.weekBest[id] or {};p.weekBest[id]=w
+        w[week]=(run.timeLimit and run.duration>run.timeLimit) and -run.level or run.level
+       else p.best[id]=entry end
       end
-      p.best[id]={score,run.level,run.duration,run.endedAt or 0}
      end
     end
-   end end
+   end
   end
   self.localRows={}
   for _,p in pairs(self.localScoreCache) do if p.localUpdated then
-   local total=0;for _,v in pairs(p.best) do total=total+v[1] end;p.score=math.floor(total*10+.5)/10
+   if p.weekRuns then
+    local tenths=0
+    for _,runs in pairs(p.weekRuns) do for _,r in pairs(runs) do tenths=tenths+pointTenths(r[1]) end end
+    p.score=tenths/10
+   else local total=0;for _,v in pairs(p.best) do total=total+v[1] end;p.score=math.floor(total*10+.5)/10 end
    if not p.partial and p.rank then p.row=p.rank;self.localRows[p.row]=p end
   end end
  end
@@ -366,16 +433,12 @@ function H:RunScore(run)
  local score=ratio<=1 and (50+7.5*level+12.5*(1-ratio)) or (50+7.5*(level-1)-20*(ratio-1))
  return math.floor(math.max(0,score)*10+.5)/10
 end
+-- Your score with your locally recorded keys (LocalScores folds them in), your best key's score
+-- per dungeon, and your PlayerScore record.
 function H:PersonalScore()
- local name=UnitName('player');local key=self:ScoreKey(name);local p=self:PlayerScore(name);local best={}
+ local p=self:PlayerScore(UnitName('player'));local best={}
  if p then for id,b in pairs(p.best) do best[id]=b[1] end end
- for _,r in ipairs(self.db and self.db.runs or {}) do
-  local yours=false
-  for _,m in ipairs(r.members or {}) do if self:ScoreKey(m.name)==key then yours=true;break end end
-  if yours then local score=self:RunScore(r);local id=dungeonIDs[r.mapID];if score and score>(best[id] or 0) then best[id]=score end end
- end
- local total=0;for _,score in pairs(best) do total=total+score end
- return total,best
+ return p and p.score or 0,best,p
 end
 -- Legion dungeons drop "(Mythic Keystone)" and "(Mythic)": "Darkheart Thicket (Mythic)" ->
 -- "Darkheart Thicket". Older dungeons keep theirs ("Lost City of the Tol'vir (Heroic)").
@@ -1170,7 +1233,7 @@ function H:CreateLeaderboard()
  help.label=text(help,13,0,-4,22,'i');help.label:SetJustifyH('CENTER');help.label:SetTextColor(.29,.86,.78)
  help:SetScript('OnEnter',function(s)
   GameTooltip:SetOwner(s,'ANCHOR_LEFT');GameTooltip:SetText('Raider.IO-style score (unofficial)')
-  GameTooltip:AddLine('Sum of the best run score in each listed dungeon. Fortified and Tyrannical are not counted separately.',1,1,1,true)
+  GameTooltip:AddLine('Each dungeon adds half its best Fortified key and half its best Tyrannical key (like Tauri Achievements).',1,1,1,true)
   GameTooltip:AddLine('Timed: 50 + 7.5 x level + 12.5 x fraction under timer.',.8,.9,.9,true)
   GameTooltip:AddLine('Overtime: 50 + 7.5 x (level - 1) - 20 x fraction over timer. More than 40% over the timer scores 0.',.8,.9,.9,true)
   -- update_leaderboard_api.py reads the Tauri API live; update_leaderboard.py the GitHub snapshot.

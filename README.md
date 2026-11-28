@@ -42,7 +42,8 @@ to your journal.
 - **Journal** (`/lkh`): every key you finish, with your group, affixes and time, and stats on
   your favourite dungeons and the people you play with.
 
-Scores are unofficial: the sum of each character's best run per dungeon, with the
+Scores are unofficial: each dungeon adds half of a character's best Fortified key and half of
+their best Tyrannical key, with the
 [Tauri Achievements](https://tauriachievements.github.io/mythic-plus/scoring) formula. The same
 leaderboard is on [the website](https://tauriachievements.github.io/mythic-plus?view=players).
 

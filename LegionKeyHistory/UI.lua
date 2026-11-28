@@ -374,12 +374,20 @@ function H:CreateUI()
       if invalid then GameTooltip:AddLine('Invalid run: '..invalid..'. It adds no IO.',1,.45,.45,true) end
       if score then
        GameTooltip:AddLine(string.format('Run score: %.1f IO (unofficial)',score),.29,.86,.78)
-       local _,bests=H:PersonalScore()
-       local ids={[197]='eoa',[198]='dht',[199]='brh',[200]='hov',[206]='nl',[207]='votw',[208]='mos',[209]='arc',[210]='cos'}
-       local best=bests[ids[d[1]]] or 0
-       if score<best then GameTooltip:AddLine(string.format('Best for this dungeon: %.1f IO. This run adds no IO.',best),1,.8,.4,true)
-       else GameTooltip:AddLine('This is a best-scoring run for this dungeon.',.29,.86,.78,true) end
-       GameTooltip:AddLine('Fortified and Tyrannical share one best score.',.7,.8,.85,true)
+       local _,bests,me=H:PersonalScore()
+       local ids={[197]='eoa',[198]='dht',[199]='brh',[200]='hov',[206]='nl',[207]='votw',[208]='mos',[209]='arc',[210]='cos',[227]='lowr',[233]='coen',[234]='uppr',[239]='seat'}
+       if me and me.weekRuns then
+        -- Each dungeon adds half its best Fortified and half its best Tyrannical key.
+        local week=H:RunWeek(self.run);local label=week=='fort' and 'Fortified' or 'Tyrannical'
+        local top=(me.weekRuns[ids[d[1]]] or {})[week]
+        if top and score<top[1] then GameTooltip:AddLine(string.format('Best %s key for this dungeon: %.1f IO. This run adds no IO.',label,top[1]),1,.8,.4,true)
+        else GameTooltip:AddLine(string.format('Best %s key for this dungeon: adds %.1f IO (half its score).',label,H:KeyPoints(score)),.29,.86,.78,true) end
+        GameTooltip:AddLine('Each dungeon adds half its best Fortified and half its best Tyrannical key.',.7,.8,.85,true)
+       else
+        local best=bests[ids[d[1]]] or 0
+        if score<best then GameTooltip:AddLine(string.format('Best for this dungeon: %.1f IO. This run adds no IO.',best),1,.8,.4,true)
+        else GameTooltip:AddLine('This is a best-scoring run for this dungeon.',.29,.86,.78,true) end
+       end
       end
      end
      GameTooltip:AddLine(H:AffixText(self.run),.8,.85,.9,true);GameTooltip:AddLine(H:ColoredPartyText(self.run),1,1,1,true)
